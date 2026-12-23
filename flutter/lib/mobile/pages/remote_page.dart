@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../widgets/enhanced_toolbar.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -91,6 +92,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _timer;
   bool _showBar = !isWebDesktop;
   bool _showGestureHelp = false;
+  int _enhancedOrientationMode = 0; // 0: system, 1: landscape, 2: portrait
   String _value = '';
   Orientation? _currentOrientation;
   final _uniqueKey = UniqueKey();
@@ -119,9 +121,78 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.dialogManager.loadMobileActionsOverlayVisible();
   }
 
+  Future<void> _setEnhancedOrientation() async {
+    if (!isAndroid) return;
+    final options = _enhancedOrientationMode == 1
+        ? <DeviceOrientation>[
+            DeviceOrientation.landscapeLeft,
+            DeviceOrientation.landscapeRight
+          ]
+        : _enhancedOrientationMode == 2
+            ? <DeviceOrientation>[DeviceOrientation.portraitUp]
+            : <DeviceOrientation>[];
+    await SystemChrome.setPreferredOrientations(options);
+    if (!mounted) return;
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    if (mounted) gFFI.canvasModel.updateViewStyle();
+  }
+
+  void _rotateEnhancedSession() {
+    setState(
+        () => _enhancedOrientationMode = (_enhancedOrientationMode + 1) % 3);
+    unawaited(_setEnhancedOrientation());
+    final state =
+        const ['System', 'Landscape', 'Portrait'][_enhancedOrientationMode];
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Orientation: $state'),
+        duration: const Duration(seconds: 1)));
+  }
+
+  void _sendEnhancedShortcut(String shortcut) {
+    if (inputModel.isViewOnly ||
+        !inputModel.keyboardPerm ||
+        inputModel.isViewCamera) return;
+    final parts =
+        shortcut.toUpperCase().split('+').map((s) => s.trim()).toList();
+    if (parts.isEmpty) return;
+    const named = <String, String>{
+      'TAB': 'Tab',
+      'ESC': 'Escape',
+      'ENTER': 'Return',
+      'DELETE': 'Delete',
+      'BACKSPACE': 'BackSpace',
+      'SPACE': 'space',
+      'UP': 'Up',
+      'DOWN': 'Down',
+      'LEFT': 'Left',
+      'RIGHT': 'Right',
+      'HOME': 'Home',
+      'END': 'End',
+    };
+    final key = parts.last;
+    final name = named[key] ?? (key.length == 1 ? key.toLowerCase() : key);
+    final prevCtrl = inputModel.ctrl;
+    final prevAlt = inputModel.alt;
+    final prevShift = inputModel.shift;
+    final prevCommand = inputModel.command;
+    try {
+      inputModel.ctrl = parts.contains('CTRL');
+      inputModel.alt = parts.contains('ALT');
+      inputModel.shift = parts.contains('SHIFT');
+      inputModel.command = parts.contains('WIN');
+      inputModel.inputKey(name, press: true);
+    } finally {
+      inputModel.ctrl = prevCtrl;
+      inputModel.alt = prevAlt;
+      inputModel.shift = prevShift;
+      inputModel.command = prevCommand;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    unawaited(_setEnhancedOrientation());
     gFFI.ffiModel.updateEventListener(sessionId, widget.id);
     gFFI.start(
       widget.id,
@@ -198,6 +269,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     unawaited(bind.sessionClose(sessionId: sessionId));
     // https://github.com/flutter/flutter/issues/64935
     super.dispose();
+    if (isAndroid) unawaited(SystemChrome.setPreferredOrientations([]));
     gFFI.dialogManager.hideMobileActionsOverlay(store: false);
     gFFI.inputModel.listenToMouse(false);
     gFFI.imageModel.disposeImage();
@@ -585,7 +657,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   bool _handleLocalKeyEvent(KeyEvent event) => handleMobileLocalKeyEvent(event,
-      remoteFocused: _physicalFocusNode.hasPrimaryFocus, inputModel: inputModel);
+      remoteFocused: _physicalFocusNode.hasPrimaryFocus,
+      inputModel: inputModel);
 
   Widget getRawPointerAndKeyBody(Widget child) {
     final ffiModel = Provider.of<FfiModel>(context);
@@ -654,15 +727,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   icon: Icon(Icons.keyboard),
                                   onPressed: openKeyboard),
                               if (bind.mainGetBuildinOption(
-                                      key: kOptionHideToolbarKeyboardSettings) !=
+                                      key:
+                                          kOptionHideToolbarKeyboardSettings) !=
                                   'Y')
                                 IconButton(
                                   color: Colors.white,
                                   icon: Icon(gFFI.ffiModel.touchMode
                                       ? Icons.touch_app
                                       : Icons.mouse),
-                                  onPressed: () => setState(
-                                      () => _showGestureHelp = !_showGestureHelp),
+                                  onPressed: () => setState(() =>
+                                      _showGestureHelp = !_showGestureHelp),
                                 ),
                             ]) +
                   (isWeb
@@ -731,6 +805,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         if (gFFI.ffiModel.touchMode)
           FloatingMouse(
             ffi: gFFI,
+          ),
+        if (isAndroid)
+          Positioned(
+            bottom: 4,
+            left: 4,
+            right: 4,
+            child: EnhancedShortcutToolbar(
+              onShortcut: _sendEnhancedShortcut,
+              onRotate: _rotateEnhancedSession,
+            ),
           ),
       ]);
 
